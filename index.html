@@ -1,0 +1,935 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101820">
+<title>OptiTransfer Receiver</title>
+<style>
+  :root { color-scheme: dark; --bg:#101820; --panel:#182632; --panel2:#203240; --text:#eef5f8; --muted:#a9bac5; --cyan:#67e8f9; --green:#86efac; --amber:#fcd34d; --red:#fca5a5; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:18px 14px 36px; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  main { max-width:850px; margin:0 auto; }
+  h1 { margin:0; font-size:24px; letter-spacing:.04em; color:var(--cyan); }
+  h2 { margin:0 0 8px; font-size:17px; }
+  p { margin:7px 0; }
+  .sub { color:var(--muted); margin-top:3px; }
+  .panel { background:var(--panel); border:1px solid #314756; border-radius:14px; padding:14px; margin-top:13px; }
+  .notice { padding:11px 12px; border-radius:10px; background:#243747; color:#e5f3fa; border:1px solid #476174; margin-top:12px; }
+  .notice.warn { background:#3a321d; border-color:#76602a; color:#ffedb1; }
+  .notice.error { background:#3c2228; border-color:#7b3b47; color:#ffd8dc; }
+  .notice.good { background:#193629; border-color:#326a4f; color:#d4ffe3; }
+  .buttons { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  button { appearance:none; border:1px solid #456071; border-radius:9px; padding:10px 13px; min-height:42px; background:#263c4a; color:var(--text); font:600 14px system-ui,sans-serif; }
+  button.primary { background:#075b70; border-color:#13839b; }
+  button:disabled { opacity:.45; }
+  .camera-stage { position:relative; width:100%; max-height:68vh; aspect-ratio:4/3; margin-top:10px; overflow:hidden; background:#05090c; border:1px solid #405867; border-radius:10px; touch-action:manipulation; }
+  video, canvas#overlay { position:absolute; inset:0; width:100%; height:100%; object-fit:fill; }
+  video { background:#05090c; }
+  canvas#overlay { z-index:2; touch-action:manipulation; }
+  .hint { color:var(--muted); font-size:13px; }
+  .row { display:flex; justify-content:space-between; gap:12px; align-items:center; }
+  .value { font-variant-numeric:tabular-nums; font-weight:700; }
+  .progress { height:12px; background:#2c3d49; border-radius:999px; overflow:hidden; margin:9px 0 5px; }
+  .progress > div { height:100%; width:0; background:#36c785; transition:width .15s linear; }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap:anywhere; }
+  textarea { display:block; width:100%; min-height:76px; resize:vertical; color:#f2f7fa; background:#0f1a22; border:1px solid #425967; border-radius:8px; padding:9px; font:13px/1.5 ui-monospace,monospace; }
+  .small { font-size:12px; color:var(--muted); }
+  .hidden { display:none !important; }
+  .good-text { color:var(--green); }
+  .warn-text { color:var(--amber); }
+  .error-text { color:var(--red); }
+  details { margin-top:10px; color:var(--muted); }
+  summary { cursor:pointer; color:#c8d7df; }
+  @media (max-width:520px) { body{padding:13px 10px 28px;} h1{font-size:21px;} .panel{padding:11px;} button{flex:1 1 auto;} }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>OPTITRANSFER</h1>
+    <div class="sub">Offline optical file receiver · PC screen → mobile camera</div>
+  </header>
+
+  <div id="secureNotice" class="notice warn">
+    Camera access requires a browser that permits camera use from this locally opened HTML file. No internet or network connection is used by this receiver.
+  </div>
+
+  <section class="panel">
+    <h2>1. Camera and alignment</h2>
+    <p class="hint">Open this HTML file on the phone in Safari or Chrome. Allow camera access, point the rear camera at the PC's cyan-outlined optical frame, then calibrate once.</p>
+    <div class="buttons">
+      <button id="startCamera" class="primary">Start camera</button>
+      <button id="stopCamera" disabled>Stop camera</button>
+      <button id="resetCalibration" disabled>Reset alignment</button>
+    </div>
+    <div id="cameraStatus" class="notice">Camera is stopped.</div>
+    <div class="camera-stage" id="cameraStage">
+      <video id="video" autoplay muted playsinline></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <p id="calibrationHint" class="hint">After the camera starts, tap the four corners of the cyan optical-frame outline in this order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left. Keep the phone and PC screen still afterward.</p>
+  </section>
+
+  <section class="panel">
+    <h2>2. Transfer status</h2>
+    <div id="transferStatus" class="notice">Waiting for optical frames. Start the camera and complete alignment.</div>
+    <div id="fileInfo" class="small">No transfer metadata received yet.</div>
+    <div class="progress"><div id="progressBar"></div></div>
+    <div class="row"><span class="small">Chunks received</span><span id="progressText" class="value">0 / 0</span></div>
+    <div id="roundInfo" class="small">No END marker received yet.</div>
+    <div id="integrityStatus" class="small"></div>
+    <div id="saveArea" class="buttons hidden">
+      <button id="saveFile" class="primary">Save / Share received file</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>3. Missing chunks</h2>
+    <p class="hint">After the PC displays END, enter these numbers or ranges in the PC sender's “Missing chunks” field and choose “Resend Selected”. Example: <span class="mono">4,6,9-12</span>.</p>
+    <div id="missingCount" class="warn-text">Missing list not available yet.</div>
+    <textarea id="missingList" readonly placeholder="Missing chunk numbers will appear here."></textarea>
+    <div class="buttons"><button id="copyMissing" disabled>Copy missing list</button></div>
+  </section>
+
+  <section class="panel">
+    <h2>Transfer notes</h2>
+    <p class="hint">Keep the PC sender running until the mobile reports successful SHA-256 verification. Each END closes one transmission round only. Use another resend round for missing chunks; choose Finish Transfer on the PC only after verification. If END itself was missed, enter <span class="mono">check</span> on the PC sender to transmit META + END again without resending data.</p>
+    <p class="small">Frames are checked with CRC32. The reconstructed file is checked with SHA-256 before the save button is enabled. Received chunks are kept in browser storage when available, so a page refresh can resume when the same transfer is sent again.</p>
+    <details>
+      <summary>Camera permission troubleshooting</summary>
+      <ul>
+        <li>Use Safari on iPhone or Chrome on Android, not an in-app preview browser.</li>
+        <li>Allow Camera permission for the browser and reload this page.</li>
+        <li>Some mobile browsers block camera access from <span class="mono">file://</span> pages. This depends on the browser/OS. If the browser reports an insecure context or does not expose <span class="mono">getUserMedia()</span>, this two-file offline web receiver cannot override that restriction; a native receiver app would be required.</li>
+        <li>Clean the camera lens, increase PC brightness, avoid glare, and move the phone until the entire cyan rectangle is visible.</li>
+        <li>Do not move or resize the PC optical frame after calibration. Use Reset alignment if the screen position changes.</li>
+      </ul>
+    </details>
+    <div id="storageNotice" class="small"></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const GRID_COLS = 96;
+  const GRID_ROWS = 64;
+  const CELL = 10;
+  const FRAME_BYTES = 750;
+  const HEADER_SIZE = 36;
+  const MAX_PAYLOAD = FRAME_BYTES - HEADER_SIZE - 4;
+  const CHUNK_SIZE_EXPECTED = 700;
+  const MAX_FILE_SIZE = 1024 * 1024 * 1024; // 1 GiB safety limit for browser/mobile storage.
+  const TYPE_META = 1, TYPE_DATA = 2, TYPE_END = 3, TYPE_FINISH = 4;
+
+  const el = id => document.getElementById(id);
+  const video = el("video");
+  const overlay = el("overlay");
+  const overlayCtx = overlay.getContext("2d");
+  const scratch = document.createElement("canvas");
+  const scratchCtx = scratch.getContext("2d", { willReadFrequently: true });
+  const cameraStatus = el("cameraStatus");
+  const transferStatus = el("transferStatus");
+  const startCameraButton = el("startCamera");
+  const stopCameraButton = el("stopCamera");
+  const resetCalibrationButton = el("resetCalibration");
+  const saveButton = el("saveFile");
+
+  const freeCells = [];
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      if (!isFinderCell(c, r)) freeCells.push([c, r]);
+    }
+  }
+
+  let stream = null;
+  let scanTimer = null;
+  let scanBusy = false;
+  let calibrated = false;
+  let calibrationPoints = [];
+  let homography = null;
+  let sampleIndices = null;
+  let activeTransfer = null;
+  let activeBlob = null;
+  let activeBlobTransferId = null;
+  let lastFrameKey = "";
+  let lastDecodeMessageAt = 0;
+  let database = null;
+  let storageMode = "opening";
+  let storageReady = Promise.resolve();
+
+  function setNotice(node, message, kind = "") {
+    node.textContent = message;
+    node.className = "notice" + (kind ? " " + kind : "");
+  }
+
+  function isFinderCell(c, r) {
+    return (c < 6 && r < 6) || (c >= GRID_COLS - 6 && r < 6) ||
+           (c >= GRID_COLS - 6 && r >= GRID_ROWS - 6) || (c < 6 && r >= GRID_ROWS - 6);
+  }
+
+  function finderBit(c, r) {
+    if (c < 6 && r < 6) {
+      if (c === 0 || c === 5 || r === 0 || r === 5) return 0;
+      if (c === 1 || c === 4 || r === 1 || r === 4) return 1;
+      return 0;
+    }
+    if (c >= GRID_COLS - 6 && r < 6) return ((c - (GRID_COLS - 6)) + r) & 1;
+    if (c >= GRID_COLS - 6 && r >= GRID_ROWS - 6) return (c - (GRID_COLS - 6)) & 1;
+    return (r - (GRID_ROWS - 6)) & 1;
+  }
+
+  function drawCalibrationOverlay() {
+    if (!overlay.width || !overlay.height) return;
+    overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+    overlayCtx.lineWidth = Math.max(3, overlay.width / 500);
+    overlayCtx.strokeStyle = calibrated ? "#36f59a" : "#ffe066";
+    overlayCtx.fillStyle = calibrated ? "#36f59a" : "#ffe066";
+    if (calibrationPoints.length > 1) {
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(calibrationPoints[0].x, calibrationPoints[0].y);
+      for (let i = 1; i < calibrationPoints.length; i++) overlayCtx.lineTo(calibrationPoints[i].x, calibrationPoints[i].y);
+      if (calibrated) overlayCtx.closePath();
+      overlayCtx.stroke();
+    }
+    calibrationPoints.forEach((p, i) => {
+      overlayCtx.beginPath();
+      overlayCtx.arc(p.x, p.y, Math.max(8, overlay.width / 100), 0, Math.PI * 2);
+      overlayCtx.fill();
+      overlayCtx.fillStyle = "#071117";
+      overlayCtx.font = `bold ${Math.max(14, overlay.width / 45)}px system-ui`;
+      overlayCtx.textAlign = "center";
+      overlayCtx.textBaseline = "middle";
+      overlayCtx.fillText(String(i + 1), p.x, p.y);
+      overlayCtx.fillStyle = calibrated ? "#36f59a" : "#ffe066";
+    });
+  }
+
+  function resetCalibration() {
+    calibrated = false;
+    lastFrameKey = "";
+    calibrationPoints = [];
+    homography = null;
+    sampleIndices = null;
+    drawCalibrationOverlay();
+    resetCalibrationButton.disabled = !stream;
+    el("calibrationHint").textContent = "Tap the four cyan-frame corners in order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left.";
+    setNotice(cameraStatus, stream ? "Camera running. Tap the four frame corners to align." : "Camera is stopped.");
+  }
+
+  function cross(a, b, c) {
+    return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+  }
+
+  function validateQuad(points) {
+    if (points.length !== 4) return false;
+    const crosses = [
+      cross(points[0], points[1], points[2]),
+      cross(points[1], points[2], points[3]),
+      cross(points[2], points[3], points[0]),
+      cross(points[3], points[0], points[1])
+    ];
+    if (crosses.some(v => Math.abs(v) < 100)) return false;
+    const sign = Math.sign(crosses[0]);
+    return crosses.every(v => Math.sign(v) === sign);
+  }
+
+  function solveLinearSystem(matrix, rhs) {
+    const n = rhs.length;
+    const a = matrix.map((row, i) => row.slice().concat(rhs[i]));
+    for (let col = 0; col < n; col++) {
+      let pivot = col;
+      for (let r = col + 1; r < n; r++) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+      if (Math.abs(a[pivot][col]) < 1e-10) throw new Error("The four calibration points are too close or nearly in a straight line.");
+      [a[col], a[pivot]] = [a[pivot], a[col]];
+      const divisor = a[col][col];
+      for (let j = col; j <= n; j++) a[col][j] /= divisor;
+      for (let r = 0; r < n; r++) {
+        if (r === col) continue;
+        const factor = a[r][col];
+        for (let j = col; j <= n; j++) a[r][j] -= factor * a[col][j];
+      }
+    }
+    return a.map(row => row[n]);
+  }
+
+  function makeHomography(points) {
+    const target = [[0, 0], [GRID_COLS * CELL, 0], [GRID_COLS * CELL, GRID_ROWS * CELL], [0, GRID_ROWS * CELL]];
+    const matrix = [], rhs = [];
+    for (let i = 0; i < 4; i++) {
+      const [x, y] = target[i];
+      const u = points[i].x, v = points[i].y;
+      matrix.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); rhs.push(u);
+      matrix.push([0, 0, 0, x, y, 1, -v * x, -v * y]); rhs.push(v);
+    }
+    return solveLinearSystem(matrix, rhs);
+  }
+
+  function mapPoint(h, x, y) {
+    const denominator = h[6] * x + h[7] * y + 1;
+    if (Math.abs(denominator) < 1e-10) throw new Error("Invalid camera alignment. Please calibrate again.");
+    return {
+      x: (h[0] * x + h[1] * y + h[2]) / denominator,
+      y: (h[3] * x + h[4] * y + h[5]) / denominator
+    };
+  }
+
+  function buildSampleIndexMap() {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h || !homography) throw new Error("Camera is not ready.");
+    const map = new Uint32Array(freeCells.length * 5);
+    const offsets = [[0, 0], [-1.7, 0], [1.7, 0], [0, -1.7], [0, 1.7]];
+    let k = 0;
+    for (const [c, r] of freeCells) {
+      const cx = (c + 0.5) * CELL;
+      const cy = (r + 0.5) * CELL;
+      for (const [dx, dy] of offsets) {
+        const p = mapPoint(homography, cx + dx, cy + dy);
+        const px = Math.round(p.x), py = Math.round(p.y);
+        if (px < 0 || py < 0 || px >= w || py >= h) throw new Error("The optical frame is outside the camera view. Recalibrate with all four corners visible.");
+        map[k++] = (py * w + px) * 4;
+      }
+    }
+    sampleIndices = map;
+  }
+
+  overlay.addEventListener("pointerdown", event => {
+    if (!stream || !video.videoWidth || calibrated) return;
+    const rect = overlay.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * overlay.width / rect.width;
+    const y = (event.clientY - rect.top) * overlay.height / rect.height;
+    calibrationPoints.push({ x, y });
+    drawCalibrationOverlay();
+    if (calibrationPoints.length < 4) {
+      el("calibrationHint").textContent = `Corner ${calibrationPoints.length} of 4 selected. Next: ${["top-left", "top-right", "bottom-right", "bottom-left"][calibrationPoints.length]}.`;
+      return;
+    }
+    try {
+      if (!validateQuad(calibrationPoints)) throw new Error("The points do not form a valid rectangle. Reset and tap the corners in clockwise order.");
+      homography = makeHomography(calibrationPoints);
+      buildSampleIndexMap();
+      calibrated = true;
+      drawCalibrationOverlay();
+      resetCalibrationButton.disabled = false;
+      el("calibrationHint").textContent = "Alignment complete. Keep the phone and PC frame still. The receiver is now scanning automatically.";
+      setNotice(cameraStatus, "Aligned. Searching for valid optical frames…", "good");
+    } catch (error) {
+      calibrationPoints = [];
+      homography = null;
+      sampleIndices = null;
+      drawCalibrationOverlay();
+      setNotice(cameraStatus, error.message, "error");
+    }
+  });
+
+  async function startCamera() {
+    if (!window.isSecureContext) {
+      setNotice(cameraStatus, "Camera blocked: this page is not a secure browser context. This browser does not allow camera access from the way this local HTML file was opened.", "error");
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      setNotice(cameraStatus, "Camera API unavailable. Open the HTML file in a current Safari or Chrome browser; some file viewers do not expose camera access.", "error");
+      return;
+    }
+    startCameraButton.disabled = true;
+    setNotice(cameraStatus, "Preparing local storage and requesting camera permission…", "warn");
+    try {
+      await storageReady;
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30, max: 30 }
+        }
+      });
+      video.srcObject = stream;
+      await video.play();
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+      scratch.width = video.videoWidth;
+      scratch.height = video.videoHeight;
+      el("cameraStage").style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+      stopCameraButton.disabled = false;
+      resetCalibrationButton.disabled = false;
+      resetCalibration();
+      setNotice(cameraStatus, `Camera running (${video.videoWidth} × ${video.videoHeight}). Calibrate the four corners.`, "good");
+      scanLoop();
+    } catch (error) {
+      stream = null;
+      startCameraButton.disabled = false;
+      let help = "Camera could not be started.";
+      if (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") help = "Camera permission was denied. Allow camera access for Safari/Chrome in the phone's settings, reload this page, and try again.";
+      else if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") help = "No camera was found on this device.";
+      else if (error.name === "NotReadableError" || error.name === "TrackStartError") help = "The camera is busy or unavailable. Close other camera apps and try again.";
+      else if (error.name === "OverconstrainedError" || error.name === "ConstraintNotSatisfiedError") help = "The requested camera mode is unsupported. Try another browser or camera.";
+      else if (error.name === "SecurityError") help = "The browser security policy blocked camera access. A local file page may not be permitted by this browser.";
+      setNotice(cameraStatus, `${help} (${error.name || "Error"}: ${error.message || "no details"})`, "error");
+    }
+  }
+
+  function stopCamera() {
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = null;
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    stream = null;
+    video.srcObject = null;
+    scanBusy = false;
+    startCameraButton.disabled = false;
+    stopCameraButton.disabled = true;
+    resetCalibrationButton.disabled = true;
+    resetCalibration();
+    setNotice(cameraStatus, "Camera stopped.");
+  }
+
+  function scanLoop() {
+    if (!stream) return;
+    scanTimer = setTimeout(async () => {
+      if (stream && calibrated && !scanBusy) await scanOneFrame();
+      if (stream) scanLoop();
+    }, 120);
+  }
+
+  function otsuThreshold(values) {
+    const hist = new Uint32Array(256);
+    let sum = 0;
+    for (let i = 0; i < values.length; i++) { hist[values[i]]++; sum += values[i]; }
+    let sumBackground = 0, weightBackground = 0, bestVariance = -1, threshold = 127;
+    const total = values.length;
+    for (let t = 0; t < 256; t++) {
+      weightBackground += hist[t];
+      if (!weightBackground) continue;
+      const weightForeground = total - weightBackground;
+      if (!weightForeground) break;
+      sumBackground += t * hist[t];
+      const meanBackground = sumBackground / weightBackground;
+      const meanForeground = (sum - sumBackground) / weightForeground;
+      const variance = weightBackground * weightForeground * Math.pow(meanBackground - meanForeground, 2);
+      if (variance > bestVariance) { bestVariance = variance; threshold = t; }
+    }
+    let darkSum = 0, darkCount = 0, lightSum = 0, lightCount = 0;
+    for (let t = 0; t <= threshold; t++) { darkSum += t * hist[t]; darkCount += hist[t]; }
+    for (let t = threshold + 1; t < 256; t++) { lightSum += t * hist[t]; lightCount += hist[t]; }
+    const darkMean = darkCount ? darkSum / darkCount : 0;
+    const lightMean = lightCount ? lightSum / lightCount : 255;
+    return { threshold, contrast: lightMean - darkMean };
+  }
+
+  function decodeFrameFromImage(imageData) {
+    if (!sampleIndices) return null;
+    const rgba = imageData.data;
+    const values = new Uint8Array(freeCells.length);
+    let p = 0;
+    for (let i = 0; i < sampleIndices.length; i += 5) {
+      let total = 0;
+      for (let j = 0; j < 5; j++) {
+        const idx = sampleIndices[i + j];
+        const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+        total += (77 * r + 150 * g + 29 * b) >> 8;
+      }
+      values[p++] = Math.round(total / 5);
+    }
+    const threshold = otsuThreshold(values);
+    if (threshold.contrast < 36) return null;
+
+    const bytes = new Uint8Array(FRAME_BYTES);
+    let byteIndex = 0, bitCount = 0, current = 0;
+    for (let i = 0; i < values.length; i++) {
+      current = (current << 1) | (values[i] > threshold.threshold ? 1 : 0);
+      bitCount++;
+      if (bitCount === 8) {
+        bytes[byteIndex++] = current;
+        current = 0;
+        bitCount = 0;
+      }
+    }
+    return parseOpticalFrame(bytes);
+  }
+
+  function crc32(bytes) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i];
+      for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xEDB88320 : 0);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function parseOpticalFrame(bytes) {
+    if (bytes.length !== FRAME_BYTES || bytes[0] !== 0x4f || bytes[1] !== 0x54 || bytes[2] !== 0x46 || bytes[3] !== 0x31) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const version = view.getUint8(4);
+    const type = view.getUint8(5);
+    if (version !== 1 || ![TYPE_META, TYPE_DATA, TYPE_END, TYPE_FINISH].includes(type)) return null;
+    const payloadLength = view.getUint16(22, false);
+    if (payloadLength > MAX_PAYLOAD) return null;
+    const bodyLength = HEADER_SIZE + payloadLength;
+    const expectedCrc = view.getUint32(bodyLength, false);
+    const actualCrc = crc32(bytes.subarray(0, bodyLength));
+    if (expectedCrc !== actualCrc) return null;
+    const transferId = Array.from(bytes.subarray(6, 14)).map(v => v.toString(16).padStart(2, "0")).join("");
+    const sequence = view.getUint32(14, false);
+    const total = view.getUint32(18, false);
+    const fileSizeBig = view.getBigUint64(24, false);
+    if (fileSizeBig > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    const fileSize = Number(fileSizeBig);
+    const chunkSize = view.getUint16(32, false);
+    const roundId = view.getUint16(34, false);
+    if (!roundId || chunkSize !== CHUNK_SIZE_EXPECTED || fileSize > MAX_FILE_SIZE) return null;
+    const expectedTotal = Math.ceil(fileSize / chunkSize);
+    if (expectedTotal !== total) return null;
+    if (type === TYPE_DATA && (sequence < 1 || sequence > total)) return null;
+    if (type !== TYPE_DATA && sequence !== 0) return null;
+    return { type, transferId, sequence, total, payload: bytes.slice(HEADER_SIZE, bodyLength), fileSize, chunkSize, roundId };
+  }
+
+  async function scanOneFrame() {
+    scanBusy = true;
+    try {
+      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      scratchCtx.drawImage(video, 0, 0, scratch.width, scratch.height);
+      const imageData = scratchCtx.getImageData(0, 0, scratch.width, scratch.height);
+      const frame = decodeFrameFromImage(imageData);
+      if (!frame) {
+        const now = Date.now();
+        if (now - lastDecodeMessageAt > 3500) {
+          setNotice(cameraStatus, "Aligned. Searching for a stable frame… keep all four corners inside the guide.");
+          lastDecodeMessageAt = now;
+        }
+        return;
+      }
+      const key = `${frame.transferId}:${frame.roundId}:${frame.type}:${frame.sequence}`;
+      if (key === lastFrameKey) return;
+      await handleFrame(frame);
+      lastFrameKey = key;
+    } catch (error) {
+      const message = error && error.name === "QuotaExceededError"
+        ? "Browser storage is full. Free space, then resend the missing chunks."
+        : (error.message || String(error));
+      setNotice(transferStatus, message, "error");
+    } finally {
+      scanBusy = false;
+    }
+  }
+
+  function requestToPromise(request) {
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error("Browser storage request failed."));
+    });
+  }
+
+  async function openDatabase() {
+    if (!("indexedDB" in window)) throw new Error("IndexedDB is unavailable in this browser.");
+    const request = indexedDB.open("OptiTransferOfflineStore", 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains("transfers")) db.createObjectStore("transfers", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("chunks")) {
+        const store = db.createObjectStore("chunks", { keyPath: "id" });
+        store.createIndex("byTransfer", "transferId", { unique: false });
+      }
+    };
+    return requestToPromise(request);
+  }
+
+  async function initStorage() {
+    try {
+      database = await openDatabase();
+      storageMode = "indexeddb";
+      el("storageNotice").textContent = "Persistent browser storage is available. Chunks can survive a page refresh (subject to browser storage limits).";
+    } catch (error) {
+      database = null;
+      storageMode = "memory";
+      el("storageNotice").textContent = `Persistent storage is unavailable (${error.message}). This session will use memory only; keep this page open until the transfer is saved.`;
+      el("storageNotice").className = "small warn-text";
+    }
+  }
+
+  const memoryTransfers = new Map();
+  const memoryChunks = new Map();
+
+  async function storeGet(storeName, key) {
+    if (!database) return storeName === "transfers" ? memoryTransfers.get(key) || null : memoryChunks.get(key) || null;
+    const tx = database.transaction(storeName, "readonly");
+    return requestToPromise(tx.objectStore(storeName).get(key));
+  }
+
+  async function storePut(storeName, value) {
+    if (!database) {
+      if (storeName === "transfers") memoryTransfers.set(value.id, value);
+      else memoryChunks.set(value.id, value);
+      return;
+    }
+    const tx = database.transaction(storeName, "readwrite");
+    const request = tx.objectStore(storeName).put(value);
+    await requestToPromise(request);
+  }
+
+  async function getChunkKeys(transferId) {
+    if (!database) {
+      const prefix = transferId + ":";
+      return Array.from(memoryChunks.keys()).filter(key => key.startsWith(prefix));
+    }
+    const tx = database.transaction("chunks", "readonly");
+    const index = tx.objectStore("chunks").index("byTransfer");
+    return requestToPromise(index.getAllKeys(IDBKeyRange.only(transferId)));
+  }
+
+  async function getChunkCount(transferId) {
+    if (!database) {
+      const prefix = transferId + ":";
+      let count = 0;
+      for (const key of memoryChunks.keys()) if (key.startsWith(prefix)) count++;
+      return count;
+    }
+    const tx = database.transaction("chunks", "readonly");
+    return requestToPromise(tx.objectStore("chunks").index("byTransfer").count(IDBKeyRange.only(transferId)));
+  }
+
+  async function ensureTransfer(frame, metadata = null) {
+    let record = await storeGet("transfers", frame.transferId);
+    if (record && (record.fileSize !== frame.fileSize || record.total !== frame.total || record.chunkSize !== frame.chunkSize)) {
+      throw new Error("Transfer header does not match the previously stored transfer. Do not mix frames from different files.");
+    }
+    if (!record) {
+      record = {
+        id: frame.transferId,
+        filename: "received_file.bin",
+        sha256: "",
+        fileSize: frame.fileSize,
+        total: frame.total,
+        chunkSize: frame.chunkSize,
+        receivedCount: 0,
+        createdAt: Date.now(),
+        lastRound: 0,
+        finished: false
+      };
+    }
+    if (metadata) {
+      if (metadata.protocol !== 1 || typeof metadata.filename !== "string" || !/^[0-9a-f]{64}$/i.test(metadata.sha256 || "")) {
+        throw new Error("The sender's file metadata is invalid or unsupported.");
+      }
+      if (metadata.filename.length > 255 || metadata.filename.includes("\0")) throw new Error("The received filename is invalid.");
+      if (record.sha256 && record.sha256.toLowerCase() !== metadata.sha256.toLowerCase()) {
+        throw new Error("The SHA-256 metadata changed during this transfer. Start a new transfer instead of mixing files.");
+      }
+      record.filename = safeFilename(metadata.filename);
+      record.sha256 = metadata.sha256.toLowerCase();
+    }
+    record.updatedAt = Date.now();
+    await storePut("transfers", record);
+    activeTransfer = record;
+    return record;
+  }
+
+  function safeFilename(name) {
+    const cleaned = name.replace(/[\\/\u0000-\u001f]/g, "_").trim();
+    return cleaned || "received_file.bin";
+  }
+
+  function parseMetadata(payload) {
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(payload);
+      return JSON.parse(text);
+    } catch (_) {
+      throw new Error("Could not read transfer metadata. The frame may be damaged; wait for the next META or END frame.");
+    }
+  }
+
+  async function handleFrame(frame) {
+    let metadata = null;
+    if (frame.type === TYPE_META || frame.type === TYPE_END || frame.type === TYPE_FINISH) {
+      metadata = parseMetadata(frame.payload);
+    }
+    const record = await ensureTransfer(frame, metadata);
+    record.lastRound = Math.max(record.lastRound || 0, frame.roundId);
+    record.updatedAt = Date.now();
+
+    if (frame.type === TYPE_DATA) {
+      const expectedLength = Math.min(frame.chunkSize, frame.fileSize - (frame.sequence - 1) * frame.chunkSize);
+      if (expectedLength <= 0 || frame.payload.length !== expectedLength) throw new Error(`Chunk ${frame.sequence} has an unexpected length and was rejected.`);
+      const chunkId = `${frame.transferId}:${frame.sequence}`;
+      const existing = await storeGet("chunks", chunkId);
+      if (existing) {
+        const oldData = new Uint8Array(existing.data);
+        if (!bytesEqual(oldData, frame.payload)) throw new Error(`Conflicting valid copies of chunk ${frame.sequence} were received. Restart this transfer to avoid mixing data.`);
+      } else {
+        const dataCopy = frame.payload.buffer.slice(frame.payload.byteOffset, frame.payload.byteOffset + frame.payload.byteLength);
+        await storePut("chunks", { id: chunkId, transferId: frame.transferId, sequence: frame.sequence, data: dataCopy });
+      }
+      record.receivedCount = await getChunkCount(frame.transferId);
+      await storePut("transfers", record);
+      setNotice(transferStatus, `Received chunk ${frame.sequence.toLocaleString()} of ${frame.total.toLocaleString()} (round ${frame.roundId}).`, "good");
+    } else if (frame.type === TYPE_META) {
+      record.receivedCount = await getChunkCount(frame.transferId);
+      await storePut("transfers", record);
+      setNotice(transferStatus, `Transfer identified: ${record.filename}. Receiving numbered chunks…`, "good");
+    } else if (frame.type === TYPE_END) {
+      record.receivedCount = await getChunkCount(frame.transferId);
+      await storePut("transfers", record);
+      await refreshMissing(record);
+      setNotice(transferStatus, `END received for round ${frame.roundId}. Checking the complete chunk set…`, "warn");
+    } else if (frame.type === TYPE_FINISH) {
+      record.finished = true;
+      record.receivedCount = await getChunkCount(frame.transferId);
+      await storePut("transfers", record);
+      await refreshMissing(record);
+      setNotice(transferStatus, "FINISH marker received from the PC sender. Checking whether the file is complete…", "warn");
+    }
+
+    await updateTransferDisplay(record);
+    if (record.receivedCount === record.total && record.sha256) await assembleAndVerify(record);
+  }
+
+  function bytesEqual(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  async function refreshMissing(record) {
+    const keys = await getChunkKeys(record.id);
+    const sequences = keys.map(key => Number(String(key).slice(String(key).lastIndexOf(":") + 1))).filter(Number.isFinite).sort((a, b) => a - b);
+    const ranges = [];
+    let expected = 1;
+    for (const seq of sequences) {
+      if (seq < expected) continue;
+      if (seq > record.total) continue;
+      if (seq > expected) ranges.push(expected === seq - 1 ? `${expected}` : `${expected}-${seq - 1}`);
+      expected = seq + 1;
+    }
+    if (expected <= record.total) ranges.push(expected === record.total ? `${expected}` : `${expected}-${record.total}`);
+    const missingCount = Math.max(0, record.total - sequences.length);
+    el("missingCount").textContent = missingCount ? `${missingCount.toLocaleString()} chunk(s) missing` : "No missing chunks detected";
+    el("missingCount").className = missingCount ? "warn-text" : "good-text";
+    let text = ranges.join(",");
+    if (text.length > 45000) text = text.slice(0, 45000) + "… (list shortened; enter 'all' on the PC to resend everything)";
+    el("missingList").value = text;
+    el("copyMissing").disabled = !text;
+    return { missingCount, text };
+  }
+
+  async function updateTransferDisplay(record) {
+    const received = record.receivedCount || 0;
+    const total = record.total || 0;
+    const pct = total === 0 ? 100 : Math.min(100, received / total * 100);
+    el("fileInfo").textContent = `${record.filename} · ${formatSize(record.fileSize)} · transfer ${record.id}`;
+    el("progressText").textContent = `${received.toLocaleString()} / ${total.toLocaleString()}`;
+    el("progressBar").style.width = `${pct}%`;
+    el("roundInfo").textContent = `Latest round seen: ${record.lastRound || 0}`;
+    if (received < total) el("integrityStatus").textContent = "Waiting for all chunks before SHA-256 verification.";
+    if (record.total === 0 && record.sha256) el("integrityStatus").textContent = "Empty file: ready for SHA-256 verification.";
+    if (record.receivedCount === record.total && record.sha256) {
+      el("integrityStatus").textContent = "All chunks present. Verifying SHA-256…";
+    }
+  }
+
+  function formatSize(bytes) {
+    let value = bytes;
+    const units = ["B", "KB", "MB", "GB"];
+    let index = 0;
+    while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+    return index === 0 ? `${Math.round(value)} B` : `${value.toFixed(2)} ${units[index]}`;
+  }
+
+  // Small incremental SHA-256 implementation: hashes chunks without concatenating the full file in RAM.
+  const SHA_K = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ]);
+
+  class SHA256 {
+    constructor() {
+      this.h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+      this.buffer = new Uint8Array(64);
+      this.bufferLength = 0;
+      this.bytesHashed = 0;
+    }
+    update(data) {
+      this.bytesHashed += data.length;
+      let offset = 0;
+      if (this.bufferLength) {
+        const take = Math.min(64 - this.bufferLength, data.length);
+        this.buffer.set(data.subarray(0, take), this.bufferLength);
+        this.bufferLength += take;
+        offset += take;
+        if (this.bufferLength === 64) { this._block(this.buffer); this.bufferLength = 0; }
+      }
+      while (offset + 64 <= data.length) { this._block(data.subarray(offset, offset + 64)); offset += 64; }
+      if (offset < data.length) {
+        this.buffer.set(data.subarray(offset), 0);
+        this.bufferLength = data.length - offset;
+      }
+    }
+    _block(block) {
+      const w = new Uint32Array(64);
+      for (let i = 0; i < 16; i++) w[i] = ((block[i*4] << 24) | (block[i*4+1] << 16) | (block[i*4+2] << 8) | block[i*4+3]) >>> 0;
+      for (let i = 16; i < 64; i++) {
+        const x = w[i-15], y = w[i-2];
+        const s0 = (rotr(x,7) ^ rotr(x,18) ^ (x >>> 3)) >>> 0;
+        const s1 = (rotr(y,17) ^ rotr(y,19) ^ (y >>> 10)) >>> 0;
+        w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+      }
+      let [a,b,c,d,e,f,g,h] = this.h;
+      for (let i = 0; i < 64; i++) {
+        const s1 = (rotr(e,6) ^ rotr(e,11) ^ rotr(e,25)) >>> 0;
+        const ch = ((e & f) ^ (~e & g)) >>> 0;
+        const t1 = (h + s1 + ch + SHA_K[i] + w[i]) >>> 0;
+        const s0 = (rotr(a,2) ^ rotr(a,13) ^ rotr(a,22)) >>> 0;
+        const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        const t2 = (s0 + maj) >>> 0;
+        h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+      }
+      this.h[0]=(this.h[0]+a)>>>0; this.h[1]=(this.h[1]+b)>>>0;
+      this.h[2]=(this.h[2]+c)>>>0; this.h[3]=(this.h[3]+d)>>>0;
+      this.h[4]=(this.h[4]+e)>>>0; this.h[5]=(this.h[5]+f)>>>0;
+      this.h[6]=(this.h[6]+g)>>>0; this.h[7]=(this.h[7]+h)>>>0;
+    }
+    digest() {
+      const bitLength = BigInt(this.bytesHashed) * 8n;
+      const padLength = this.bufferLength < 56 ? 56 - this.bufferLength : 120 - this.bufferLength;
+      const padding = new Uint8Array(padLength + 8);
+      padding[0] = 0x80;
+      for (let i = 0; i < 8; i++) padding[padLength + i] = Number((bitLength >> BigInt((7-i)*8)) & 0xffn);
+      this.update(padding);
+      const out = new Uint8Array(32);
+      for (let i = 0; i < 8; i++) {
+        out[i*4] = this.h[i] >>> 24; out[i*4+1] = this.h[i] >>> 16;
+        out[i*4+2] = this.h[i] >>> 8; out[i*4+3] = this.h[i];
+      }
+      return Array.from(out).map(v => v.toString(16).padStart(2,"0")).join("");
+    }
+  }
+  function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+
+  let assemblingId = "";
+  async function assembleAndVerify(record) {
+    if (activeBlob && activeBlobTransferId === record.id) return;
+    if (assemblingId === record.id) return;
+    assemblingId = record.id;
+    setNotice(transferStatus, "All chunk numbers are present. Rebuilding file and checking SHA-256…", "warn");
+    el("integrityStatus").textContent = "Reading stored chunks and calculating SHA-256…";
+    try {
+      const parts = [];
+      const sha = new SHA256();
+      for (let seq = 1; seq <= record.total; seq++) {
+        const item = await storeGet("chunks", `${record.id}:${seq}`);
+        if (!item) throw new Error(`Chunk ${seq} disappeared from browser storage. It will be requested again.`);
+        const bytes = new Uint8Array(item.data);
+        const expected = Math.min(record.chunkSize, record.fileSize - (seq - 1) * record.chunkSize);
+        if (bytes.length !== expected) throw new Error(`Stored chunk ${seq} has an invalid length.`);
+        sha.update(bytes);
+        parts.push(bytes);
+        if (seq % 200 === 0) el("integrityStatus").textContent = `Verifying… ${seq.toLocaleString()} / ${record.total.toLocaleString()} chunks`;
+      }
+      const actualHash = sha.digest();
+      if (actualHash.toLowerCase() !== record.sha256.toLowerCase()) {
+        activeBlob = null;
+        activeBlobTransferId = null;
+        el("saveArea").classList.add("hidden");
+        el("integrityStatus").textContent = `SHA-256 mismatch. Expected ${record.sha256}, received ${actualHash}. Resend all chunks from the PC.`;
+        setNotice(transferStatus, "Integrity check failed. The file will not be offered for saving. Enter 'all' on the PC and resend every chunk.", "error");
+        el("missingCount").textContent = "All chunk slots are present, but file integrity failed";
+        el("missingCount").className = "error-text";
+        el("missingList").value = "all";
+        el("copyMissing").disabled = false;
+        return;
+      }
+      const blob = new Blob(parts, { type: mimeTypeFor(record.filename) });
+      if (blob.size !== record.fileSize) throw new Error("Reconstructed file size does not match the sender's file size.");
+      activeBlob = blob;
+      activeBlobTransferId = record.id;
+      el("saveArea").classList.remove("hidden");
+      el("integrityStatus").textContent = `SHA-256 verified: ${actualHash}`;
+      setNotice(transferStatus, `SUCCESS — ${record.filename} is complete and verified. Save it to the phone.`, "good");
+      el("missingCount").textContent = "No missing chunks. Transfer complete.";
+      el("missingCount").className = "good-text";
+      el("missingList").value = "";
+      el("copyMissing").disabled = true;
+    } catch (error) {
+      setNotice(transferStatus, error.message || String(error), "error");
+      el("integrityStatus").textContent = "Could not complete reconstruction. Check browser storage and resend missing chunks.";
+      await refreshMissing(record);
+    } finally {
+      assemblingId = "";
+    }
+  }
+
+  function mimeTypeFor(filename) {
+    const ext = (filename.split(".").pop() || "").toLowerCase();
+    const map = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", gif:"image/gif", webp:"image/webp", pdf:"application/pdf", zip:"application/zip", txt:"text/plain", csv:"text/csv", mp3:"audio/mpeg", mp4:"video/mp4", json:"application/json" };
+    return map[ext] || "application/octet-stream";
+  }
+
+  async function saveReceivedFile() {
+    if (!activeBlob || !activeTransfer) return;
+    const file = new File([activeBlob], activeTransfer.filename, { type: activeBlob.type, lastModified: Date.now() });
+    if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+      try { await navigator.share({ files: [file], title: activeTransfer.filename }); return; }
+      catch (error) { if (error.name === "AbortError") return; }
+    }
+    const url = URL.createObjectURL(activeBlob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = activeTransfer.filename;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    setNotice(transferStatus, "File is verified. The browser should now offer a download or file preview; use its Share/Save option if needed.", "good");
+  }
+
+  async function copyMissing() {
+    const value = el("missingList").value;
+    if (!value) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        setNotice(transferStatus, "Missing-chunk list copied. Enter it on the PC sender.", "good");
+      } else {
+        el("missingList").focus();
+        el("missingList").select();
+        setNotice(transferStatus, "Select the highlighted missing-chunk list and copy it manually.", "warn");
+      }
+    } catch (_) {
+      el("missingList").focus();
+      el("missingList").select();
+      setNotice(transferStatus, "Clipboard access was blocked. Select the highlighted list and copy it manually.", "warn");
+    }
+  }
+
+  video.addEventListener("resize", () => {
+    if (!stream || !video.videoWidth || !video.videoHeight) return;
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+    scratch.width = video.videoWidth;
+    scratch.height = video.videoHeight;
+    resetCalibration();
+  });
+
+  startCameraButton.addEventListener("click", startCamera);
+  stopCameraButton.addEventListener("click", stopCamera);
+  resetCalibrationButton.addEventListener("click", resetCalibration);
+  saveButton.addEventListener("click", saveReceivedFile);
+  el("copyMissing").addEventListener("click", copyMissing);
+
+  if (!window.isSecureContext) {
+    el("secureNotice").textContent = "This page is not in a secure context. Most browsers block camera access here. Opening a local HTML file may work in some browsers, but the browser/OS decides; this page cannot bypass the restriction.";
+    el("secureNotice").className = "notice error";
+  }
+  storageReady = initStorage().catch(() => {});
+})();
+</script>
+</body>
+</html>
