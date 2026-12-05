@@ -4,7 +4,7 @@
 No third-party Python packages are required. Uses only Python's standard library.
 
 Protocol v1:
-  - 96 x 64 monochrome cells; four 6x6 corner finder patterns are reserved.
+  - 96 x 64 monochrome cells; four asymmetric 6x6 corner finder codes are reserved and tracked by the receiver.
   - The remaining 6,000 cells carry 750 bytes per optical frame.
   - Frame header + payload + CRC32 are padded to exactly 750 bytes.
   - META is sent at the start of every round; END closes every round.
@@ -39,8 +39,11 @@ CHUNK_SIZE = 700
 MAX_FRAME_PAYLOAD = FRAME_BYTES - 36 - 4  # grid bytes - header - CRC32
 # Time the current optical frame remains on screen before "Next Frame" is enabled.
 # Increase this if the mobile camera needs more time to capture each frame.
-# Example: 1000 = 1 second, 1500 = 1.5 seconds.
-FRAME_INTERVAL_MS = 1000  # Change to 1500 for 1.5 seconds, 2000 for 2 seconds, etc.
+# Example: 1000 = 1 second, 1500 = 1.5 seconds, 2000 = 2 seconds.
+FRAME_INTERVAL_MS = 2500  # Minimum time each frame stays visible before Next Frame unlocks.
+# The mobile receiver continuously scans and confirms each frame; do not advance
+# until the phone reports that it accepted the current frame. Increase this to
+# 2500-3000 ms for a shaky camera, dim room, or longer camera focus time.
 MAX_FILE_SIZE = 1024 * 1024 * 1024  # Keep sender and browser receiver limits consistent.
 
 # > magic, version, type, transfer_id, sequence, total, payload_len,
@@ -62,21 +65,27 @@ def is_finder_cell(col: int, row: int) -> bool:
     )
 
 
+FINDER_PATTERNS = (
+    ("000000", "010100", "001101", "011000", "000101", "000000"),
+    ("000000", "011000", "001010", "010111", "000001", "000000"),
+    ("000000", "001011", "011000", "010010", "101000", "000000"),
+    ("000000", "000110", "011001", "101000", "010100", "000000"),
+)
+
+
 def finder_bit(col: int, row: int) -> int:
-    """Return a stable, distinct 6x6 visual marker for each corner."""
-    if col < 6 and row < 6:  # top-left: concentric square
-        x, y = col, row
-        if x in (0, 5) or y in (0, 5):
-            return 0
-        if x in (1, 4) or y in (1, 4):
-            return 1
-        return 0
-    if col >= GRID_COLS - 6 and row < 6:  # top-right: checker
-        return ((col - (GRID_COLS - 6)) + row) & 1
-    if col >= GRID_COLS - 6 and row >= GRID_ROWS - 6:  # bottom-right: vertical
-        return (col - (GRID_COLS - 6)) & 1
-    # bottom-left: horizontal
-    return (row - (GRID_ROWS - 6)) & 1
+    """Return one of four asymmetric 6x6 finder codes for camera tracking."""
+    if col < 6 and row < 6:
+        corner, local_col, local_row = 0, col, row
+    elif col >= GRID_COLS - 6 and row < 6:
+        corner, local_col, local_row = 1, col - (GRID_COLS - 6), row
+    elif col >= GRID_COLS - 6 and row >= GRID_ROWS - 6:
+        corner, local_col, local_row = 2, col - (GRID_COLS - 6), row - (GRID_ROWS - 6)
+    elif col < 6 and row >= GRID_ROWS - 6:
+        corner, local_col, local_row = 3, col, row - (GRID_ROWS - 6)
+    else:
+        raise ValueError("Requested finder bit outside a reserved corner marker")
+    return int(FINDER_PATTERNS[corner][local_row][local_col])
 
 
 def build_frame_bytes(
@@ -242,8 +251,8 @@ class OptiTransferSender:
         bottom = tk.Label(
             self.root,
             text=(
-                "One click displays one frame. Wait for Next Frame to unlock, then click again. "
-                "Repeat Frame helps recapture; calibrate the mobile receiver once per screen position."
+                "One click displays one frame. Wait until the mobile confirms it was captured, then click Next Frame. "
+                "Repeat Frame helps recapture; the mobile scanner continuously retries and tracks small camera movements."
             ),
             bg="#101418", fg="#94a3b8", anchor="w", padx=14, pady=8, font=("Arial", 9)
         )
