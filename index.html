@@ -35,6 +35,9 @@
   .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap:anywhere; }
   textarea { display:block; width:100%; min-height:76px; resize:vertical; color:#f2f7fa; background:#0f1a22; border:1px solid #425967; border-radius:8px; padding:9px; font:13px/1.5 ui-monospace,monospace; }
   .small { font-size:12px; color:var(--muted); }
+  .scan-pill { display:inline-flex; align-items:center; gap:7px; border:1px solid #3c5968; border-radius:999px; padding:5px 10px; margin-top:8px; background:#132630; color:#c8f6ff; font-size:12px; }
+  .scan-dot { width:8px; height:8px; border-radius:50%; background:#fbbf24; box-shadow:0 0 0 3px #fbbf2422; }
+  .scan-dot.live { background:#4ade80; box-shadow:0 0 0 3px #4ade8022; }
   .hidden { display:none !important; }
   .good-text { color:var(--green); }
   .warn-text { color:var(--amber); }
@@ -52,12 +55,12 @@
   </header>
 
   <div id="secureNotice" class="notice warn">
-    Camera access requires a browser that permits camera use from this locally opened HTML file. No internet or network connection is used by this receiver.
+    Camera access requires HTTPS (for example, GitHub Pages) or another browser-approved secure context. No file data is sent over the internet; transfer is through the PC screen and phone camera.
   </div>
 
   <section class="panel">
     <h2>1. Camera and alignment</h2>
-    <p class="hint">Open this HTML file on the phone in Safari or Chrome. Allow camera access, point the rear camera at the PC's cyan-outlined optical frame, then calibrate once.</p>
+    <p class="hint">Open this page in Safari or Chrome, allow camera access, and point the rear camera at the entire cyan-outlined frame. Tap its four corners once. The receiver then scans continuously, waits for two matching CRC-valid reads, and tracks small camera movements automatically.</p>
     <div class="buttons">
       <button id="startCamera" class="primary">Start camera</button>
       <button id="stopCamera" disabled>Stop camera</button>
@@ -68,7 +71,8 @@
       <video id="video" autoplay muted playsinline></video>
       <canvas id="overlay"></canvas>
     </div>
-    <p id="calibrationHint" class="hint">After the camera starts, tap the four corners of the cyan optical-frame outline in this order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left. Keep the phone and PC screen still afterward.</p>
+    <p id="calibrationHint" class="hint">Tap the four cyan-frame corners in order: 1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left. Small hand movements are auto-corrected; keep the full frame visible.</p>
+    <div class="scan-pill"><span id="scanDot" class="scan-dot"></span><span id="scanState">Scanner idle</span></div>
   </section>
 
   <section class="panel">
@@ -102,8 +106,8 @@
         <li>Use Safari on iPhone or Chrome on Android, not an in-app preview browser.</li>
         <li>Allow Camera permission for the browser and reload this page.</li>
         <li>Some mobile browsers block camera access from <span class="mono">file://</span> pages. This depends on the browser/OS. If the browser reports an insecure context or does not expose <span class="mono">getUserMedia()</span>, this two-file offline web receiver cannot override that restriction; a native receiver app would be required.</li>
-        <li>Clean the camera lens, increase PC brightness, avoid glare, and move the phone until the entire cyan rectangle is visible.</li>
-        <li>Do not move or resize the PC optical frame after calibration. Use Reset alignment if the screen position changes.</li>
+        <li>Clean the camera lens, increase PC brightness, avoid glare, and keep the whole cyan rectangle visible. The receiver scans repeatedly and only stores frames that pass CRC twice in a row.</li>
+        <li>The receiver automatically tracks small camera movements using the four corner markers. If the frame leaves the camera view or tracking is lost, bring the whole frame back into view and use Reset alignment to tap the four corners again.</li>
       </ul>
     </details>
     <div id="storageNotice" class="small"></div>
@@ -123,6 +127,14 @@
   const CHUNK_SIZE_EXPECTED = 700;
   const MAX_FILE_SIZE = 1024 * 1024 * 1024; // 1 GiB safety limit for browser/mobile storage.
   const TYPE_META = 1, TYPE_DATA = 2, TYPE_END = 3, TYPE_FINISH = 4;
+  // Mobile capture tuning. The receiver keeps scanning; it never advances the PC.
+  // A frame is accepted only after two consecutive reads pass the frame CRC.
+  const SCAN_INTERVAL_MS = 100;
+  const REQUIRED_STABLE_READS = 2;
+  const TRACKING_SEARCH_RADIUS_PX = 48;
+  const TRACKING_COARSE_STEP_PX = 6;
+  const TRACKING_MIN_CONTRAST = 34;
+  const TRACKING_MIN_ACCURACY = 0.80;
 
   const el = id => document.getElementById(id);
   const video = el("video");
@@ -155,7 +167,11 @@
   let activeBlob = null;
   let activeBlobTransferId = null;
   let lastFrameKey = "";
+  let pendingFrameKey = "";
+  let pendingFrameCount = 0;
   let lastDecodeMessageAt = 0;
+  let trackingFailures = 0;
+  let wakeLockSentinel = null;
   let database = null;
   let storageMode = "opening";
   let storageReady = Promise.resolve();
@@ -170,15 +186,22 @@
            (c >= GRID_COLS - 6 && r >= GRID_ROWS - 6) || (c < 6 && r >= GRID_ROWS - 6);
   }
 
+  const FINDER_PATTERNS = [
+    ["000000", "010100", "001101", "011000", "000101", "000000"],
+    ["000000", "011000", "001010", "010111", "000001", "000000"],
+    ["000000", "001011", "011000", "010010", "101000", "000000"],
+    ["000000", "000110", "011001", "101000", "010100", "000000"]
+  ];
+
   function finderBit(c, r) {
-    if (c < 6 && r < 6) {
-      if (c === 0 || c === 5 || r === 0 || r === 5) return 0;
-      if (c === 1 || c === 4 || r === 1 || r === 4) return 1;
-      return 0;
-    }
-    if (c >= GRID_COLS - 6 && r < 6) return ((c - (GRID_COLS - 6)) + r) & 1;
-    if (c >= GRID_COLS - 6 && r >= GRID_ROWS - 6) return (c - (GRID_COLS - 6)) & 1;
-    return (r - (GRID_ROWS - 6)) & 1;
+    let corner, localCol = c, localRow = r;
+    if (c < 6 && r < 6) corner = 0;
+    else if (c >= GRID_COLS - 6 && r < 6) { corner = 1; localCol = c - (GRID_COLS - 6); }
+    else if (c >= GRID_COLS - 6 && r >= GRID_ROWS - 6) {
+      corner = 2; localCol = c - (GRID_COLS - 6); localRow = r - (GRID_ROWS - 6);
+    } else if (c < 6 && r >= GRID_ROWS - 6) { corner = 3; localRow = r - (GRID_ROWS - 6); }
+    else return 0;
+    return Number(FINDER_PATTERNS[corner][localRow][localCol]);
   }
 
   function drawCalibrationOverlay() {
@@ -210,6 +233,9 @@
   function resetCalibration() {
     calibrated = false;
     lastFrameKey = "";
+    pendingFrameKey = "";
+    pendingFrameCount = 0;
+    trackingFailures = 0;
     calibrationPoints = [];
     homography = null;
     sampleIndices = null;
@@ -295,6 +321,123 @@
     sampleIndices = map;
   }
 
+  // The sender reserves four distinctive 6x6 finder patterns. Track each one
+  // on every camera image so small handheld movement does not invalidate the
+  // original four-point calibration.
+  const finderMarkers = [
+    { corner: 0, col0: 0, row0: 0 },
+    { corner: 1, col0: GRID_COLS - 6, row0: 0 },
+    { corner: 2, col0: GRID_COLS - 6, row0: GRID_ROWS - 6 },
+    { corner: 3, col0: 0, row0: GRID_ROWS - 6 }
+  ];
+
+  function makeMarkerSamples(marker) {
+    const samples = [];
+    for (let r = 0; r < 6; r++) {
+      for (let c = 0; c < 6; c++) {
+        const gridCol = marker.col0 + c;
+        const gridRow = marker.row0 + r;
+        const point = mapPoint(homography, (gridCol + 0.5) * CELL, (gridRow + 0.5) * CELL);
+        samples.push({ x: point.x, y: point.y, expected: finderBit(gridCol, gridRow) });
+      }
+    }
+    return samples;
+  }
+
+  function scoreMarkerOffset(imageData, samples, dx, dy) {
+    const width = imageData.width;
+    const height = imageData.height;
+    const data = imageData.data;
+    let darkSum = 0, darkCount = 0, lightSum = 0, lightCount = 0;
+    const values = new Uint8Array(samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      const sample = samples[i];
+      const x = Math.round(sample.x + dx);
+      const y = Math.round(sample.y + dy);
+      if (x < 1 || y < 1 || x >= width - 1 || y >= height - 1) return null;
+      const index = (y * width + x) * 4;
+      const value = (77 * data[index] + 150 * data[index + 1] + 29 * data[index + 2]) >> 8;
+      values[i] = value;
+      if (sample.expected) { lightSum += value; lightCount++; }
+      else { darkSum += value; darkCount++; }
+    }
+    if (!darkCount || !lightCount) return null;
+    const darkMean = darkSum / darkCount;
+    const lightMean = lightSum / lightCount;
+    const contrast = lightMean - darkMean;
+    const threshold = (darkMean + lightMean) / 2;
+    let matches = 0;
+    for (let i = 0; i < samples.length; i++) {
+      if ((values[i] > threshold ? 1 : 0) === samples[i].expected) matches++;
+    }
+    const accuracy = matches / samples.length;
+    return { score: contrast * accuracy, contrast, accuracy };
+  }
+
+  function findMarkerOffset(imageData, marker) {
+    const samples = makeMarkerSamples(marker);
+    const radius = TRACKING_SEARCH_RADIUS_PX;
+    const step = TRACKING_COARSE_STEP_PX;
+    let coarseBest = { score: -Infinity, dx: 0, dy: 0 };
+    for (let dy = -radius; dy <= radius; dy += step) {
+      for (let dx = -radius; dx <= radius; dx += step) {
+        const result = scoreMarkerOffset(imageData, samples, dx, dy);
+        if (result && result.score > coarseBest.score) coarseBest = { ...result, dx, dy };
+      }
+    }
+    // A sharp cell has a small flat area of equally good pixel offsets. Average
+    // that plateau to align near the centre of each cell, not its leading edge.
+    let bestScore = -Infinity, bestX = 0, bestY = 0, bestCount = 0;
+    for (let dy = Math.max(-radius, coarseBest.dy - step); dy <= Math.min(radius, coarseBest.dy + step); dy++) {
+      for (let dx = Math.max(-radius, coarseBest.dx - step); dx <= Math.min(radius, coarseBest.dx + step); dx++) {
+        const result = scoreMarkerOffset(imageData, samples, dx, dy);
+        if (!result) continue;
+        if (result.score > bestScore + 0.25) {
+          bestScore = result.score; bestX = dx; bestY = dy; bestCount = 1;
+        } else if (Math.abs(result.score - bestScore) <= 0.25) {
+          bestX += dx; bestY += dy; bestCount++;
+        }
+      }
+    }
+    if (!bestCount) return null;
+    const dx = Math.round(bestX / bestCount);
+    const dy = Math.round(bestY / bestCount);
+    const best = scoreMarkerOffset(imageData, samples, dx, dy);
+    if (!best || best.contrast < TRACKING_MIN_CONTRAST || best.accuracy < TRACKING_MIN_ACCURACY) return null;
+    if (Math.abs(dx) >= radius || Math.abs(dy) >= radius) return null;
+    return { ...best, dx, dy };
+  }
+
+  function trackFinderPatterns(imageData) {
+    if (!homography || calibrationPoints.length !== 4) return false;
+    const shifts = [];
+    for (const marker of finderMarkers) {
+      const found = findMarkerOffset(imageData, marker);
+      if (!found) {
+        trackingFailures++;
+        return false;
+      }
+      shifts[marker.corner] = { x: found.dx, y: found.dy };
+    }
+    trackingFailures = 0;
+    let maxMove = 0;
+    const nextPoints = calibrationPoints.map((point, index) => {
+      const shift = shifts[index];
+      maxMove = Math.max(maxMove, Math.abs(shift.x), Math.abs(shift.y));
+      // Ignore one-pixel noise, but apply real camera movement immediately.
+      if (Math.abs(shift.x) <= 1 && Math.abs(shift.y) <= 1) return point;
+      return { x: point.x + shift.x, y: point.y + shift.y };
+    });
+    if (maxMove > 1) {
+      calibrationPoints = nextPoints;
+      homography = makeHomography(calibrationPoints);
+      buildSampleIndexMap();
+      drawCalibrationOverlay();
+      return true;
+    }
+    return false;
+  }
+
   overlay.addEventListener("pointerdown", event => {
     if (!stream || !video.videoWidth || calibrated) return;
     const rect = overlay.getBoundingClientRect();
@@ -313,8 +456,10 @@
       calibrated = true;
       drawCalibrationOverlay();
       resetCalibrationButton.disabled = false;
-      el("calibrationHint").textContent = "Alignment complete. Keep the phone and PC frame still. The receiver is now scanning automatically.";
-      setNotice(cameraStatus, "Aligned. Searching for valid optical frames…", "good");
+      el("calibrationHint").textContent = "Alignment complete. Auto-scan is active. Small camera movements are tracked; wait for the phone's green frame-accepted status before advancing on the PC.";
+      el("scanDot").classList.add("live");
+      el("scanState").textContent = "Auto-scanning · waiting for frame";
+      setNotice(cameraStatus, "Aligned. Continuously scanning and tracking the four corner markers…", "good");
     } catch (error) {
       calibrationPoints = [];
       homography = null;
@@ -323,6 +468,34 @@
       setNotice(cameraStatus, error.message, "error");
     }
   });
+
+  async function requestScreenWakeLock() {
+    if (!navigator.wakeLock || !navigator.wakeLock.request) return;
+    try {
+      wakeLockSentinel = await navigator.wakeLock.request("screen");
+      wakeLockSentinel.addEventListener("release", () => { wakeLockSentinel = null; });
+    } catch (_) {
+      // Wake Lock is optional; some Safari/device states do not support it.
+    }
+  }
+
+  async function optimizeCameraTrack() {
+    try {
+      const track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+      if (!track || !track.getCapabilities || !track.applyConstraints) return;
+      const capabilities = track.getCapabilities();
+      const advanced = {};
+      if (Array.isArray(capabilities.focusMode) && capabilities.focusMode.includes("continuous")) {
+        advanced.focusMode = "continuous";
+      }
+      if (Array.isArray(capabilities.exposureMode) && capabilities.exposureMode.includes("continuous")) {
+        advanced.exposureMode = "continuous";
+      }
+      if (Object.keys(advanced).length) await track.applyConstraints({ advanced: [advanced] });
+    } catch (_) {
+      // Keep the browser's default autofocus/exposure if manual tuning is unsupported.
+    }
+  }
 
   async function startCamera() {
     if (!window.isSecureContext) {
@@ -341,13 +514,15 @@
         audio: false,
         video: {
           facingMode: { ideal: "environment" },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
           frameRate: { ideal: 30, max: 30 }
         }
       });
       video.srcObject = stream;
       await video.play();
+      await optimizeCameraTrack();
+      await requestScreenWakeLock();
       overlay.width = video.videoWidth;
       overlay.height = video.videoHeight;
       scratch.width = video.videoWidth;
@@ -356,10 +531,13 @@
       stopCameraButton.disabled = false;
       resetCalibrationButton.disabled = false;
       resetCalibration();
-      setNotice(cameraStatus, `Camera running (${video.videoWidth} × ${video.videoHeight}). Calibrate the four corners.`, "good");
+      setNotice(cameraStatus, `Camera running (${video.videoWidth} × ${video.videoHeight}). Calibrate the four corners once.`, "good");
+      el("scanState").textContent = "Camera on · waiting for alignment";
       scanLoop();
     } catch (error) {
+      if (stream) stream.getTracks().forEach(track => track.stop());
       stream = null;
+      video.srcObject = null;
       startCameraButton.disabled = false;
       let help = "Camera could not be started.";
       if (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") help = "Camera permission was denied. Allow camera access for Safari/Chrome in the phone's settings, reload this page, and try again.";
@@ -371,12 +549,16 @@
     }
   }
 
-  function stopCamera() {
+  async function stopCamera() {
     if (scanTimer) clearTimeout(scanTimer);
     scanTimer = null;
     if (stream) stream.getTracks().forEach(track => track.stop());
     stream = null;
     video.srcObject = null;
+    if (wakeLockSentinel) {
+      try { await wakeLockSentinel.release(); } catch (_) {}
+      wakeLockSentinel = null;
+    }
     scanBusy = false;
     startCameraButton.disabled = false;
     stopCameraButton.disabled = true;
@@ -390,7 +572,7 @@
     scanTimer = setTimeout(async () => {
       if (stream && calibrated && !scanBusy) await scanOneFrame();
       if (stream) scanLoop();
-    }, 120);
+    }, SCAN_INTERVAL_MS);
   }
 
   function otsuThreshold(values) {
@@ -483,7 +665,7 @@
     if (expectedTotal !== total) return null;
     if (type === TYPE_DATA && (sequence < 1 || sequence > total)) return null;
     if (type !== TYPE_DATA && sequence !== 0) return null;
-    return { type, transferId, sequence, total, payload: bytes.slice(HEADER_SIZE, bodyLength), fileSize, chunkSize, roundId };
+    return { type, transferId, sequence, total, payload: bytes.slice(HEADER_SIZE, bodyLength), fileSize, chunkSize, roundId, frameCrc: expectedCrc };
   }
 
   async function scanOneFrame() {
@@ -492,24 +674,62 @@
       if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       scratchCtx.drawImage(video, 0, 0, scratch.width, scratch.height);
       const imageData = scratchCtx.getImageData(0, 0, scratch.width, scratch.height);
+      // Re-track the corner fiducials every scan. If one marker is blurred or
+      // temporarily occluded, keep the last good alignment and retry next time.
+      trackFinderPatterns(imageData);
       const frame = decodeFrameFromImage(imageData);
       if (!frame) {
+        pendingFrameKey = "";
+        pendingFrameCount = 0;
         const now = Date.now();
-        if (now - lastDecodeMessageAt > 3500) {
-          setNotice(cameraStatus, "Aligned. Searching for a stable frame… keep all four corners inside the guide.");
+        if (now - lastDecodeMessageAt > 1000) {
+          const trackingHelp = trackingFailures >= 5
+            ? " Corner tracking is struggling; bring the full outlined frame into view or reset alignment."
+            : "";
+          setNotice(cameraStatus, `Auto-scanning. No complete CRC-valid frame yet; waiting for a sharp, steady view.${trackingHelp}`);
+          el("scanState").textContent = trackingFailures >= 5 ? "Reacquiring frame alignment" : "Auto-scanning · seeking frame";
           lastDecodeMessageAt = now;
         }
         return;
       }
-      const key = `${frame.transferId}:${frame.roundId}:${frame.type}:${frame.sequence}`;
-      if (key === lastFrameKey) return;
+
+      const key = `${frame.transferId}:${frame.roundId}:${frame.type}:${frame.sequence}:${frame.frameCrc}`;
+      if (key === lastFrameKey) {
+        pendingFrameKey = "";
+        pendingFrameCount = 0;
+        return;
+      }
+      if (key === pendingFrameKey) {
+        pendingFrameCount++;
+      } else {
+        pendingFrameKey = key;
+        pendingFrameCount = 1;
+      }
+      if (pendingFrameCount < REQUIRED_STABLE_READS) {
+        el("scanState").textContent = `Valid frame found · confirming ${pendingFrameCount}/${REQUIRED_STABLE_READS}`;
+        return;
+      }
+
+      // handleFrame stores a unique chunk once; duplicate captures are ignored.
       await handleFrame(frame);
       lastFrameKey = key;
+      pendingFrameKey = "";
+      pendingFrameCount = 0;
+      const label = frame.type === TYPE_DATA
+        ? `chunk ${frame.sequence.toLocaleString()}/${frame.total.toLocaleString()}`
+        : frame.type === TYPE_META ? "transfer metadata"
+        : frame.type === TYPE_END ? `END of round ${frame.roundId}` : "FINISH marker";
+      setNotice(cameraStatus, `Captured ${label}. Auto-scanning remains active — ready for the next PC frame.`, "good");
+      el("scanDot").classList.add("live");
+      el("scanState").textContent = `Frame accepted · ${label} · ready for next`;
     } catch (error) {
+      pendingFrameKey = "";
+      pendingFrameCount = 0;
       const message = error && error.name === "QuotaExceededError"
         ? "Browser storage is full. Free space, then resend the missing chunks."
         : (error.message || String(error));
       setNotice(transferStatus, message, "error");
+      el("scanState").textContent = "Frame rejected · retrying automatically";
     } finally {
       scanBusy = false;
     }
@@ -909,6 +1129,10 @@
     }
   }
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && stream && !wakeLockSentinel) requestScreenWakeLock();
+  });
+
   video.addEventListener("resize", () => {
     if (!stream || !video.videoWidth || !video.videoHeight) return;
     overlay.width = video.videoWidth;
@@ -924,8 +1148,11 @@
   saveButton.addEventListener("click", saveReceivedFile);
   el("copyMissing").addEventListener("click", copyMissing);
 
-  if (!window.isSecureContext) {
-    el("secureNotice").textContent = "This page is not in a secure context. Most browsers block camera access here. Opening a local HTML file may work in some browsers, but the browser/OS decides; this page cannot bypass the restriction.";
+  if (window.isSecureContext) {
+    el("secureNotice").textContent = "Secure page ready. Camera access is local to this browser; file data is transferred only through the PC display and mobile camera.";
+    el("secureNotice").className = "notice good";
+  } else {
+    el("secureNotice").textContent = "This page is not in a secure context. Safari/Chrome may block camera access. Open the GitHub Pages HTTPS address instead of the local HTML file.";
     el("secureNotice").className = "notice error";
   }
   storageReady = initStorage().catch(() => {});
