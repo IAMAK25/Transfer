@@ -16,7 +16,6 @@ The mobile receiver is self-contained in optitransfer_receiver.html.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -583,9 +582,15 @@ class OptiTransferSender:
         canvas_w = max(self.canvas.winfo_width(), 500)
         canvas_h = max(self.canvas.winfo_height(), 350)
         scale = max(4, min(CELL_PIXELS, int(min(canvas_w / GRID_COLS, canvas_h / GRID_ROWS))))
-        ppm = grid_to_ppm(grid, scale)
-        encoded = base64.b64encode(ppm).decode("ascii")
-        photo = tk.PhotoImage(data=encoded, format="PPM")
+        # Avoid loading a binary PPM through Tk's image decoder. Some macOS
+        # Tcl/Tk builds reject this with: "couldn't recognize image data".
+        # Build the 1-bit image using Tk's native PhotoImage.put API instead;
+        # it is supported by Tk 8.6+ and does not need Pillow or other packages.
+        raw_photo = tk.PhotoImage(width=GRID_COLS, height=GRID_ROWS)
+        for row_index, row_bits in enumerate(grid):
+            row_colors = " ".join("#ffffff" if bit else "#000000" for bit in row_bits)
+            raw_photo.put("{" + row_colors + "}", to=(0, row_index))
+        photo = raw_photo.zoom(scale, scale)
         self.current_photo = photo
         self.canvas.delete("all")
         x = (canvas_w - GRID_COLS * scale) / 2
