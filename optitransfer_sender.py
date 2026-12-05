@@ -8,6 +8,8 @@ Protocol v1:
   - The remaining 6,000 cells carry 750 bytes per optical frame.
   - Frame header + payload + CRC32 are padded to exactly 750 bytes.
   - META is sent at the start of every round; END closes every round.
+  - One button click displays exactly one optical frame; the frame remains still
+    until the user clicks Next Frame. FRAME_INTERVAL_MS sets the minimum hold time.
   - DATA sequence numbers are 1-based. Resend accepts numbers and ranges.
   - FINISH is sent only when the user explicitly chooses Finish Transfer.
 
@@ -35,7 +37,10 @@ CELL_PIXELS = 8
 FRAME_BYTES = 750
 CHUNK_SIZE = 700
 MAX_FRAME_PAYLOAD = FRAME_BYTES - 36 - 4  # grid bytes - header - CRC32
-FRAME_INTERVAL_DEFAULT_MS = 180
+# Time the current optical frame remains on screen before "Next Frame" is enabled.
+# Increase this if the mobile camera needs more time to capture each frame.
+# Example: 1000 = 1 second, 1500 = 1.5 seconds.
+FRAME_INTERVAL_MS = 1000  # Change to 1500 for 1.5 seconds, 2000 for 2 seconds, etc.
 MAX_FILE_SIZE = 1024 * 1024 * 1024  # Keep sender and browser receiver limits consistent.
 
 # > magic, version, type, transfer_id, sequence, total, payload_len,
@@ -172,6 +177,7 @@ class OptiTransferSender:
         self.after_id: str | None = None
         self.source_handle = None
         self.current_photo = None
+        self.current_frame_bytes: bytes | None = None
         self.fullscreen = False
         self.last_frame_caption = "Select a file to begin"
 
@@ -199,10 +205,10 @@ class OptiTransferSender:
 
         self.select_button = ttk.Button(top, text="Select File", command=self.select_file)
         self.select_button.grid(row=0, column=1, padx=4)
-        self.start_button = ttk.Button(top, text="Start Transfer", command=self.start_initial_round, state="disabled")
+        self.start_button = ttk.Button(top, text="Start Transfer", command=self.start_or_advance, state="disabled")
         self.start_button.grid(row=0, column=2, padx=4)
-        self.pause_button = ttk.Button(top, text="Pause", command=self.toggle_pause, state="disabled")
-        self.pause_button.grid(row=0, column=3, padx=4)
+        self.repeat_button = ttk.Button(top, text="Repeat Frame", command=self.repeat_current_frame, state="disabled")
+        self.repeat_button.grid(row=0, column=3, padx=4)
         self.fullscreen_button = ttk.Button(top, text="Fullscreen", command=self.toggle_fullscreen)
         self.fullscreen_button.grid(row=0, column=4, padx=4)
         self.finish_button = ttk.Button(top, text="Finish Transfer", command=self.finish_transfer, state="disabled")
@@ -235,7 +241,10 @@ class OptiTransferSender:
 
         bottom = tk.Label(
             self.root,
-            text="Keep this optical frame visible to the mobile camera. The mobile receiver must be calibrated once per screen position.",
+            text=(
+                "One click displays one frame. Wait for Next Frame to unlock, then click again. "
+                "Repeat Frame helps recapture; calibrate the mobile receiver once per screen position."
+            ),
             bg="#101418", fg="#94a3b8", anchor="w", padx=14, pady=8, font=("Arial", 9)
         )
         bottom.pack(fill="x")
@@ -272,7 +281,7 @@ class OptiTransferSender:
         self.start_button.configure(state="disabled")
         self.resend_button.configure(state="disabled")
         self.finish_button.configure(state="disabled")
-        self.pause_button.configure(state="disabled")
+        self.repeat_button.configure(state="disabled")
         self.missing_var.set("")
         self.hashing = True
         self.select_button.configure(state="disabled")
@@ -376,6 +385,15 @@ class OptiTransferSender:
         except OSError:
             return False
 
+    def start_or_advance(self) -> None:
+        """Start a round, then advance exactly one optical frame per click."""
+        if self.finished or self.hashing or not self.source_path:
+            return
+        if self.round_active:
+            self._show_next_frame()
+            return
+        self.start_initial_round()
+
     def start_initial_round(self) -> None:
         if not self.source_path or self.hashing or self.finished or self.round_active:
             return
@@ -446,38 +464,49 @@ class OptiTransferSender:
         self.round_phase = "meta"
         self.round_active = True
         self.paused = False
-        self.pause_button.configure(text="Pause", state="normal")
-        self.start_button.configure(state="disabled")
+        self.start_button.configure(text="Next Frame", state="normal")
+        self.repeat_button.configure(state="disabled")
         self.resend_button.configure(state="disabled")
         self.finish_button.configure(state="normal")
         try:
             self.source_handle = self.source_path.open("rb")
         except OSError as exc:
             self.round_active = False
+            self.start_button.configure(text="Restart Round", state="normal")
+            self.repeat_button.configure(state="disabled")
+            self.resend_button.configure(state="normal")
             self._set_status(f"Cannot open source file: {exc}", "#fca5a5")
             return
         count = len(sequences) if not isinstance(sequences, range) else len(sequences)
-        self._set_status(f"{description} — round {self.round_id}; {count:,} DATA chunk(s) queued.", "#93c5fd")
-        self._schedule_next(150)
+        self._set_status(
+            f"{description} — round {self.round_id}; {count:,} DATA chunk(s). "
+            f"Showing one frame per click; dwell time: {FRAME_INTERVAL_MS} ms.",
+            "#93c5fd",
+        )
+        # Show only the first frame (META). The next frame requires another click.
+        self._show_next_frame()
 
-    def _schedule_next(self, delay: int | None = None) -> None:
+    def _get_interval(self) -> int:
+        return max(0, int(FRAME_INTERVAL_MS))
+
+    def _enable_next_frame(self) -> None:
+        self.after_id = None
+        if self.round_active and not self.finished and self.round_phase != "done":
+            self.start_button.configure(text="Next Frame", state="normal")
+            self._set_status(
+                f"{self.last_frame_caption} is ready. Click Next Frame to show the following frame.",
+                "#a7f3d0",
+            )
+
+    def _show_next_frame(self) -> None:
+        if not self.round_active or self.paused or self.finished:
+            return
         if self.after_id:
             try:
                 self.root.after_cancel(self.after_id)
             except tk.TclError:
                 pass
-        if delay is None:
-            delay = self._get_interval()
-        self.after_id = self.root.after(delay, self._show_next_frame)
-
-    def _get_interval(self) -> int:
-        # Kept constant in the two-file build to avoid a fragile UI setting.
-        return FRAME_INTERVAL_DEFAULT_MS
-
-    def _show_next_frame(self) -> None:
-        self.after_id = None
-        if not self.round_active or self.paused or self.finished:
-            return
+            self.after_id = None
         try:
             if self.round_phase == "meta":
                 frame = build_frame_bytes(TYPE_META, self.transfer_id, 0, self.total_chunks,
@@ -486,22 +515,25 @@ class OptiTransferSender:
                 self.round_phase = "data"
             elif self.round_phase == "data":
                 if self.round_position >= len(self.round_sequences):
-                    self.round_phase = "end"
-                    self._show_next_frame()
-                    return
-                seq = self.round_sequences[self.round_position]
-                if not self._source_unchanged():
-                    raise RuntimeError("Source file changed during transfer. Round stopped to avoid a corrupt file.")
-                offset = (seq - 1) * CHUNK_SIZE
-                expected = min(CHUNK_SIZE, self.file_size - offset)
-                self.source_handle.seek(offset)
-                payload = self.source_handle.read(expected)
-                if len(payload) != expected:
-                    raise RuntimeError(f"Could not read chunk {seq}; source file may have changed or become unavailable.")
-                frame = build_frame_bytes(TYPE_DATA, self.transfer_id, seq, self.total_chunks,
-                                          self.file_size, CHUNK_SIZE, self.round_id, payload)
-                caption = f"DATA  |  CHUNK {seq:,} / {self.total_chunks:,}  |  ROUND {self.round_id}"
-                self.round_position += 1
+                    # After the final DATA frame, the next click displays END.
+                    frame = build_frame_bytes(TYPE_END, self.transfer_id, 0, self.total_chunks,
+                                              self.file_size, CHUNK_SIZE, self.round_id, self.meta_payload)
+                    caption = f"END OF ROUND {self.round_id}"
+                    self.round_phase = "done"
+                else:
+                    seq = self.round_sequences[self.round_position]
+                    if not self._source_unchanged():
+                        raise RuntimeError("Source file changed during transfer. Round stopped to avoid a corrupt file.")
+                    offset = (seq - 1) * CHUNK_SIZE
+                    expected = min(CHUNK_SIZE, self.file_size - offset)
+                    self.source_handle.seek(offset)
+                    payload = self.source_handle.read(expected)
+                    if len(payload) != expected:
+                        raise RuntimeError(f"Could not read chunk {seq}; source file may have changed or become unavailable.")
+                    frame = build_frame_bytes(TYPE_DATA, self.transfer_id, seq, self.total_chunks,
+                                              self.file_size, CHUNK_SIZE, self.round_id, payload)
+                    caption = f"DATA  |  CHUNK {seq:,} / {self.total_chunks:,}  |  ROUND {self.round_id}"
+                    self.round_position += 1
             elif self.round_phase == "end":
                 frame = build_frame_bytes(TYPE_END, self.transfer_id, 0, self.total_chunks,
                                           self.file_size, CHUNK_SIZE, self.round_id, self.meta_payload)
@@ -512,16 +544,58 @@ class OptiTransferSender:
                 return
             else:
                 return
+
             self._display_frame(frame, caption)
+            self.current_frame_bytes = frame
             self.last_frame_caption = caption
+            self.repeat_button.configure(state="normal")
+            self.start_button.configure(text="Next Frame", state="disabled")
+
+            dwell_ms = self._get_interval()
             if self.round_phase == "done":
-                self._schedule_next(self._get_interval())
+                # Leave END visible for the configured dwell time before completing the round.
+                self._set_status(
+                    f"{caption}. Keeping END visible for {dwell_ms} ms before completing this round.",
+                    "#a7f3d0",
+                )
+                self.after_id = self.root.after(dwell_ms, self._complete_round)
             else:
-                self._schedule_next()
+                self._set_status(
+                    f"{caption}. Keep this frame visible; Next Frame will unlock in {dwell_ms} ms.",
+                    "#93c5fd",
+                )
+                self.after_id = self.root.after(dwell_ms, self._enable_next_frame)
+        except Exception as exc:
+            self._abort_round(str(exc))
+
+    def repeat_current_frame(self) -> None:
+        """Redraw the current frame without advancing the sequence."""
+        if not self.round_active or self.finished or self.current_frame_bytes is None:
+            return
+        try:
+            self._display_frame(self.current_frame_bytes, self.last_frame_caption)
+            # Restart the dwell period so the mobile camera has another full capture window.
+            if self.after_id:
+                try:
+                    self.root.after_cancel(self.after_id)
+                except tk.TclError:
+                    pass
+                self.after_id = None
+            self.start_button.configure(text="Next Frame", state="disabled")
+            dwell_ms = self._get_interval()
+            if self.round_phase == "done":
+                self.after_id = self.root.after(dwell_ms, self._complete_round)
+            else:
+                self.after_id = self.root.after(dwell_ms, self._enable_next_frame)
+            self._set_status(
+                f"Repeated {self.last_frame_caption}. Next Frame will unlock in {dwell_ms} ms.",
+                "#fcd34d",
+            )
         except Exception as exc:
             self._abort_round(str(exc))
 
     def _complete_round(self) -> None:
+        self.after_id = None
         self.round_active = False
         self.paused = False
         if self.source_handle:
@@ -530,8 +604,8 @@ class OptiTransferSender:
             except OSError:
                 pass
             self.source_handle = None
-        self.pause_button.configure(text="Pause", state="disabled")
-        self.start_button.configure(state="disabled")
+        self.start_button.configure(text="Start Transfer", state="disabled")
+        self.repeat_button.configure(state="disabled")
         self.resend_button.configure(state="normal")
         self.finish_button.configure(state="normal")
         self._set_status(
@@ -554,28 +628,11 @@ class OptiTransferSender:
             except OSError:
                 pass
             self.source_handle = None
-        self.pause_button.configure(text="Pause", state="disabled")
+        self.start_button.configure(text="Restart Round", state="normal")
+        self.repeat_button.configure(state="disabled")
         self.resend_button.configure(state="normal")
         self._set_status(reason, "#fca5a5")
         messagebox.showerror("Transfer stopped", reason)
-
-    def toggle_pause(self) -> None:
-        if not self.round_active or self.finished:
-            return
-        self.paused = not self.paused
-        if self.paused:
-            if self.after_id:
-                try:
-                    self.root.after_cancel(self.after_id)
-                except tk.TclError:
-                    pass
-                self.after_id = None
-            self.pause_button.configure(text="Resume")
-            self._set_status("Transmission paused. The current optical frame remains on screen.", "#fcd34d")
-        else:
-            self.pause_button.configure(text="Pause")
-            self._set_status("Transmission resumed.", "#93c5fd")
-            self._schedule_next(50)
 
     def _display_frame(self, frame: bytes, caption: str) -> None:
         grid = bytes_to_grid(frame)
@@ -633,7 +690,7 @@ class OptiTransferSender:
             self._display_frame(frame, "FINISH  |  TRANSFER SESSION CLOSED")
             self.finished = True
             self._set_status("FINISH displayed. The sender will close in 5 seconds.", "#fcd34d")
-            for widget in (self.select_button, self.start_button, self.pause_button,
+            for widget in (self.select_button, self.start_button, self.repeat_button,
                            self.resend_button, self.finish_button):
                 widget.configure(state="disabled")
             self.root.after(5000, self.root.destroy)
